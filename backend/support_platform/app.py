@@ -32,8 +32,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     socketio.init_app(app, **socketio_kwargs)
 
-    # Import socket handlers so they register on socketio
-    import support_platform.sockets  # noqa: F401
+    from support_platform.sockets import register_socket_handlers
+
+    register_socket_handlers(socketio)
 
     app.register_blueprint(api_bp)
 
