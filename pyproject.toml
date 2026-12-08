@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "edmarod-support-platform"
+version = "1.0.0"
+description = "Omnichannel WhatsApp & Customer Support Platform with Flask, SQLAlchemy, PostgreSQL, and Socket.IO"
+requires-python = ">=3.11"
+dependencies = [
+    "Flask>=3.0.3,<4.0",
+    "Flask-SQLAlchemy>=3.1.1,<4.0",
+    "Flask-SocketIO>=5.4.1,<6.0",
+    "SQLAlchemy>=2.0.35,<3.0",
+    "psycopg[binary]>=3.2.0,<4.0",
+    "redis>=5.1.0,<6.0",
+    "gunicorn>=23.0.0,<24.0",
+    "gevent>=24.10.1,<26.0",
+    "gevent-websocket>=0.10.1,<1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0,<9.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["backend"]
