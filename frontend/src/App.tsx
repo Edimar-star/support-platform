@@ -240,34 +240,40 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className={`live-dot${connected ? '' : ' offline'}`} />
+          <span className="brand-badge">ER</span>
           <div>
-            <h1>EDMAROD · WHATSAPP SUPPORT PLATFORM</h1>
+            <h1>
+              edmarod.com<span className="brand-slash">/</span>Support Desk
+            </h1>
             <small>
-              React + TS + Flask + SQLAlchemy (PostgreSQL) + Socket.IO ·{' '}
-              {demoMode ? 'Simulated Webhook Mode' : 'Live Meta Mode'}
+              Realtime Socket.IO + PostgreSQL ·{' '}
+              {demoMode ? 'Simulated HMAC Webhook Mode' : 'Live Meta Mode'}
             </small>
           </div>
         </div>
+        <nav className="eco-nav" aria-label="Ecosystem navigation">
+          <a href="https://edmarod.com">Portfolio</a>
+          <a href="https://docs.edmarod.com">Docs</a>
+          <a href="https://excel.edmarod.com">Excel</a>
+          <a href="https://data.edmarod.com">Data</a>
+          <a href="/" className="is-active">
+            Support
+          </a>
+        </nav>
         <div className="topbar-meta">
           <span className={`pill ${connected ? 'pill-green' : 'pill-rose'}`}>
-            Socket.IO: {connected ? 'Connected' : 'Reconnecting'}
+            <i className={`live-dot${connected ? '' : ' offline'}`} />
+            {connected ? 'Socket Connected' : 'Reconnecting'}
           </span>
           {metrics && (
             <>
               <span className="pill pill-sky">Open: {metrics.open_conversations}</span>
               <span className="pill pill-rose">Urgent: {metrics.urgent_open}</span>
-              <span className="pill pill-amber">Avg 1st Resp: {metrics.avg_first_response_sec}s</span>
+              <span className="pill pill-amber">1st Resp: {metrics.avg_first_response_sec}s</span>
             </>
           )}
-          <a href="/health" target="_blank" rel="noopener noreferrer">
-            /health
-          </a>
           <a href="https://status.edmarod.com" target="_blank" rel="noopener noreferrer">
-            Status
-          </a>
-          <a href="https://edmarod.com" target="_blank" rel="noopener noreferrer">
-            ← Portfolio
+            Status ↗
           </a>
         </div>
       </header>
@@ -335,7 +341,7 @@ export default function App() {
                 <div className="thread-title">
                   <h2>
                     {selectedConversation.contact?.name} ·{' '}
-                    <span style={{ color: '#94a3b8', fontWeight: 400 }}>
+                    <span className="muted-inline">
                       {selectedConversation.contact?.company}
                     </span>
                   </h2>
@@ -458,7 +464,7 @@ export default function App() {
               </form>
             </>
           ) : (
-            <div style={{ padding: 32, color: '#94a3b8' }}>Select a conversation to begin.</div>
+            <div className="empty-state">Select a conversation to begin.</div>
           )}
         </section>
 
@@ -614,7 +620,7 @@ export default function App() {
                             : 'UNSIGNED'}
                       </span>
                     </div>
-                    <div style={{ color: '#94a3b8', fontSize: '0.73rem' }}>
+                    <div className="wh-meta">
                       {ev.external_id} · {ev.processed_ms} ms · {formatTime(ev.created_at)}
                     </div>
                     <button
@@ -642,7 +648,7 @@ export default function App() {
                       <strong>{selectedConversation.contact.name}</strong> (
                       {selectedConversation.contact.tier.toUpperCase()})
                     </div>
-                    <div style={{ color: '#94a3b8', marginTop: 4 }}>
+                    <div className="crm-meta">
                       Company: {selectedConversation.contact.company}
                       <br />
                       WhatsApp ID: +{selectedConversation.contact.wa_id}
