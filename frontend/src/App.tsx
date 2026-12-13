@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { io, type Socket } from 'socket.io-client'
-import { api } from './api'
+import { api, type ActorContext } from './api'
 import type {
   Agent,
   Conversation,
@@ -14,6 +14,7 @@ interface SelectOption {
   value: string
   label: string
   dotColor?: string
+  disabled?: boolean
 }
 
 function CustomSelect({
@@ -21,11 +22,15 @@ function CustomSelect({
   value,
   options,
   onChange,
+  disabled = false,
+  compact = false,
 }: {
   label: string
   value: string
   options: SelectOption[]
   onChange: (val: string) => void
+  disabled?: boolean
+  compact?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement | null>(null)
@@ -48,16 +53,21 @@ function CustomSelect({
   const current = options.find((o) => o.value === value) ?? options[0]
 
   return (
-    <div className={`c-select${open ? ' is-open' : ''}`} ref={ref}>
+    <div
+      className={`c-select${open ? ' is-open' : ''}${disabled ? ' is-disabled' : ''}${compact ? ' is-compact' : ''}`}
+      ref={ref}
+    >
       <button
         type="button"
         className="c-select-btn"
         aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
+        disabled={disabled}
+        title={disabled ? 'Locked by role permissions (RBAC)' : label}
         onClick={(e) => {
           e.stopPropagation()
-          setOpen((v) => !v)
+          if (!disabled) setOpen((v) => !v)
         }}
       >
         <span className="c-select-k">{label}</span>
@@ -77,7 +87,7 @@ function CustomSelect({
           </svg>
         </span>
       </button>
-      {open && (
+      {open && !disabled && (
         <div className="c-select-menu" role="listbox">
           {options.map((opt) => {
             const active = opt.value === value
@@ -87,6 +97,7 @@ function CustomSelect({
                 type="button"
                 role="option"
                 aria-selected={active}
+                disabled={opt.disabled}
                 className={`c-select-opt${active ? ' is-selected' : ''}`}
                 onClick={() => {
                   setOpen(false)
@@ -141,6 +152,18 @@ function priorityLabel(p: Conversation['priority']): string {
   }
 }
 
+function roleColor(role: string): string {
+  if (role === 'admin') return '#16a34a'
+  if (role === 'agent') return '#4f46e5'
+  return '#d97706'
+}
+
+function roleDisplay(role: string): string {
+  if (role === 'admin') return 'ADMIN'
+  if (role === 'agent') return 'AGENT'
+  return 'VIEWER'
+}
+
 function computeSlaInfo(conv: Conversation): {
   label: string
   pct: number
@@ -163,7 +186,7 @@ function computeSlaInfo(conv: Conversation): {
     const pct = Math.min(100, Math.round((conv.first_response_sec / (targetMin * 60)) * 100))
     const tone = pct > 85 ? 'err' : pct > 55 ? 'warn' : 'ok'
     return {
-      label: `1st Response: ${conv.first_response_sec}s`,
+      label: `1st Resp: ${conv.first_response_sec}s`,
       pct: Math.max(12, pct),
       tone,
       detail: `Target < ${targetMin}m · Active triage`,
@@ -177,15 +200,15 @@ function computeSlaInfo(conv: Conversation): {
         label: 'SLA Breached',
         pct: 100,
         tone: 'err',
-        detail: `Overdue by ${Math.abs(minsLeft)}m · Escalate immediately`,
+        detail: `Overdue by ${Math.abs(minsLeft)}m`,
       }
     }
     const pct = Math.max(15, Math.min(95, Math.round(100 - (minsLeft / targetMin) * 100)))
     return {
-      label: `${minsLeft}m remaining`,
+      label: `${minsLeft}m left`,
       pct,
       tone: minsLeft <= 10 ? 'err' : minsLeft <= 25 ? 'warn' : 'ok',
-      detail: `Response target < ${targetMin}m`,
+      detail: `Target < ${targetMin}m`,
     }
   }
   return {
@@ -206,10 +229,12 @@ export default function App() {
   })
   const [activeView, setActiveView] = useState<'desk' | 'board' | 'playbook'>('desk')
   const [boardAgentFilter, setBoardAgentFilter] = useState<number | 'all'>('all')
+  const [inspectorOpen, setInspectorOpen] = useState(false)
 
   const [connected, setConnected] = useState(false)
   const [demoMode, setDemoMode] = useState(true)
   const [agents, setAgents] = useState<Agent[]>([])
+  const [activeActorId, setActiveActorId] = useState<number | null>(null)
   const [quickReplies, setQuickReplies] = useState<QuickReply[]>([])
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -229,7 +254,7 @@ export default function App() {
   const [simWaId, setSimWaId] = useState('15550100188')
   const [simText, setSimText] = useState('')
   const [expandedWh, setExpandedWh] = useState<number | null>(null)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ text: string; isErr?: boolean } | null>(null)
 
   const selectedIdRef = useRef<number | null>(null)
   selectedIdRef.current = selectedId
@@ -240,14 +265,34 @@ export default function App() {
     try {
       localStorage.setItem('edmarod-support-theme', theme)
     } catch {
-      // ignore storage failure
+      // ignore
     }
   }, [theme])
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg)
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3400)
+  const notify = useCallback((text: string, isErr = false) => {
+    setToast({ text, isErr })
+    setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 3800)
   }, [])
+
+  const activeActor = useMemo<Agent | null>(() => {
+    if (!agents.length) return null
+    return agents.find((a) => a.id === activeActorId) ?? agents[0]
+  }, [agents, activeActorId])
+
+  const actorCtx = useMemo<ActorContext | null>(
+    () => (activeActor ? { id: activeActor.id, role: activeActor.role } : null),
+    [activeActor],
+  )
+
+  const canEditConversation = useCallback(
+    (conv: Conversation | null): boolean => {
+      if (!conv || !activeActor) return false
+      if (activeActor.role === 'admin') return true
+      if (activeActor.role === 'viewer') return false
+      return conv.assigned_agent_id === null || conv.assigned_agent_id === activeActor.id
+    },
+    [activeActor],
+  )
 
   const loadThread = useCallback(async (id: number) => {
     const conv = await api.getConversation(id, true)
@@ -261,6 +306,9 @@ export default function App() {
     const data = await api.bootstrap()
     setDemoMode(data.demo_mode)
     setAgents(data.agents)
+    setActiveActorId((prev) =>
+      prev && data.agents.some((a) => a.id === prev) ? prev : (data.agents[0]?.id ?? null),
+    )
     setQuickReplies(data.quick_replies)
     setConversations(data.conversations)
     setWebhookEvents(data.webhook_events)
@@ -279,7 +327,7 @@ export default function App() {
   }, [loadThread])
 
   useEffect(() => {
-    loadAll().catch((err) => notify(`Bootstrap error: ${err.message}`))
+    loadAll().catch((err) => notify(`Bootstrap error: ${err.message}`, true))
   }, [loadAll, notify])
 
   useEffect(() => {
@@ -337,14 +385,27 @@ export default function App() {
     [conversations, selectedId],
   )
 
-  const counts = useMemo(() => {
-    return {
+  const canEditSelected = canEditConversation(selectedConversation)
+  const canPostNote = activeActor ? activeActor.role !== 'viewer' : false
+  const canReplyPublic = canEditSelected
+  const canResetDb = activeActor?.role === 'admin'
+
+  // Auto-switch composer to internal_note when an agent views another engineer's ticket
+  useEffect(() => {
+    if (activeActor?.role === 'agent' && selectedConversation && !canReplyPublic) {
+      setComposerMode('internal_note')
+    }
+  }, [activeActor, selectedConversation, canReplyPublic])
+
+  const counts = useMemo(
+    () => ({
       all: conversations.length,
       open: conversations.filter((c) => c.status === 'open').length,
       pending: conversations.filter((c) => c.status === 'pending').length,
       resolved: conversations.filter((c) => c.status === 'resolved').length,
-    }
-  }, [conversations])
+    }),
+    [conversations],
+  )
 
   const filteredConversations = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -373,7 +434,7 @@ export default function App() {
     try {
       await loadThread(id)
     } catch (err) {
-      notify((err as Error).message)
+      notify((err as Error).message, true)
     }
   }
 
@@ -382,16 +443,21 @@ export default function App() {
     if (!selectedConversation || !composerText.trim() || sending) return
     setSending(true)
     try {
-      const res = await api.sendMessage(selectedConversation.id, {
-        body: composerText.trim(),
-        direction: composerMode,
-      })
+      const res = await api.sendMessage(
+        selectedConversation.id,
+        {
+          body: composerText.trim(),
+          direction: composerMode,
+          sender_name: activeActor?.name,
+        },
+        actorCtx,
+      )
       setComposerText('')
       setMessages((prev) =>
         prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
       )
     } catch (err) {
-      notify((err as Error).message)
+      notify((err as Error).message, true)
     } finally {
       setSending(false)
     }
@@ -406,10 +472,10 @@ export default function App() {
     }>,
   ) => {
     try {
-      await api.updateConversation(id, patch)
-      notify(`Updated ${ticketCode(id)} cleanly`)
+      await api.updateConversation(id, patch, actorCtx)
+      notify(`Updated ${ticketCode(id)} as ${activeActor?.name ?? 'Admin'}`)
     } catch (err) {
-      notify((err as Error).message)
+      notify((err as Error).message, true)
     }
   }
 
@@ -440,7 +506,7 @@ export default function App() {
       }
       setSimText('')
     } catch (err) {
-      notify((err as Error).message)
+      notify((err as Error).message, true)
     }
   }
 
@@ -456,18 +522,30 @@ export default function App() {
     )
     setActiveView('desk')
     setRightTab('webhooks')
+    setInspectorOpen(true)
   }
 
   const openNewTicketDrawer = () => {
     setActiveView('desk')
     setRightTab('simulator')
     setSimTarget('new')
-    notify('Create a new ticket in the WhatsApp HMAC Simulator on the right')
+    setInspectorOpen(true)
+    notify('Send a customer message in WhatsApp Sim to open a new ticket')
   }
 
   const customerVisibleMessages = useMemo(
     () => messages.filter((m) => m.direction !== 'internal_note'),
     [messages],
+  )
+
+  const actorOptions: SelectOption[] = useMemo(
+    () =>
+      agents.map((a) => ({
+        value: String(a.id),
+        label: `${a.name.split(' ')[0]} · ${roleDisplay(a.role)}`,
+        dotColor: roleColor(a.role),
+      })),
+    [agents],
   )
 
   const statusOptions: SelectOption[] = [
@@ -486,13 +564,16 @@ export default function App() {
   const assigneeOptions: SelectOption[] = useMemo(
     () => [
       { value: '', label: 'Unassigned', dotColor: '#94a3b8' },
-      ...agents.map((a) => ({
-        value: String(a.id),
-        label: a.name,
-        dotColor: a.online ? '#16a34a' : '#94a3b8',
-      })),
+      ...agents
+        .filter((a) => a.role !== 'viewer')
+        .map((a) => ({
+          value: String(a.id),
+          label: a.name,
+          dotColor: a.online ? '#16a34a' : '#94a3b8',
+          disabled: activeActor?.role === 'agent' && a.id !== activeActor.id,
+        })),
     ],
-    [agents],
+    [agents, activeActor],
   )
 
   const slaInfo = selectedConversation ? computeSlaInfo(selectedConversation) : null
@@ -504,18 +585,18 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {/* Dedicated Standalone Helpdesk Topbar (zero portfolio nav clutter) */}
+      {/* Compact Single-Row Standalone Topbar */}
       <header className="topbar">
         <div className="brand-group">
           <a className="brand" href="/">
             <span className="brand-mark" aria-hidden="true">
               <svg
-                width="19"
-                height="19"
+                width="17"
+                height="17"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2.1"
+                strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -526,7 +607,7 @@ export default function App() {
           </a>
           <span className={`live-pill ${connected ? 'is-ok' : 'is-err'}`}>
             <i className={`live-dot${connected ? '' : ' offline'}`} />
-            {connected ? 'Socket Connected' : 'Reconnecting'}
+            <span className="hide-laptop-sm">{connected ? 'Socket Live' : 'Offline'}</span>
           </span>
         </div>
 
@@ -543,32 +624,54 @@ export default function App() {
             className={`nav-tab${activeView === 'board' ? ' is-active' : ''}`}
             onClick={() => setActiveView('board')}
           >
-            Team &amp; Ops Board
+            Team Board
           </button>
           <button
             type="button"
             className={`nav-tab${activeView === 'playbook' ? ' is-active' : ''}`}
             onClick={() => setActiveView('playbook')}
           >
-            Deploy &amp; Team Playbook
+            Deploy &amp; Playbook
           </button>
         </nav>
 
         <div className="topbar-actions">
-          {metrics && (
-            <span className="meta-chip" title="Average first response time across tickets">
-              SLA 1st Resp: <strong>{metrics.avg_first_response_sec}s</strong>
-            </span>
+          {agents.length > 0 && activeActor && (
+            <CustomSelect
+              label="Active Role"
+              compact
+              value={String(activeActor.id)}
+              options={actorOptions}
+              onChange={(v) => {
+                const picked = agents.find((a) => a.id === Number(v))
+                setActiveActorId(Number(v))
+                if (picked) {
+                  notify(
+                    `Switched operator to ${picked.name} (${roleDisplay(picked.role)})`,
+                  )
+                }
+              }}
+            />
+          )}
+          {activeView === 'desk' && (
+            <button
+              type="button"
+              className="btn btn-mono inspector-toggle-btn"
+              onClick={() => setInspectorOpen((v) => !v)}
+              title="Toggle CRM, WhatsApp Simulator & Webhooks panel"
+            >
+              ◧ Inspector
+            </button>
           )}
           <button
             type="button"
             className="btn btn-mono"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           >
-            {theme === 'dark' ? '☀ Light' : '☾ Dark'}
+            {theme === 'dark' ? '☀' : '☾'}
           </button>
           <button type="button" className="btn btn-primary" onClick={openNewTicketDrawer}>
-            + New Ticket
+            + Ticket
           </button>
         </div>
       </header>
@@ -614,7 +717,7 @@ export default function App() {
                 </svg>
                 <input
                   className="search-input"
-                  placeholder="Filter by TKT ID, company, tag..."
+                  placeholder="Filter TKT ID, customer, tag..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -686,7 +789,7 @@ export default function App() {
                       <span className={`prio-chip prio-${selectedConversation.priority}`}>
                         {priorityLabel(selectedConversation.priority)}
                       </span>
-                      <span className="channel-tag">via WhatsApp Cloud Webhook</span>
+                      <span className="channel-tag">WhatsApp Webhook</span>
                     </div>
                     <h2>{selectedConversation.subject}</h2>
                     <div className="thread-requester-line">
@@ -703,6 +806,7 @@ export default function App() {
                       label="Status"
                       value={selectedConversation.status}
                       options={statusOptions}
+                      disabled={!canEditSelected}
                       onChange={(v) =>
                         handlePatch(selectedConversation.id, {
                           status: v as Conversation['status'],
@@ -713,6 +817,7 @@ export default function App() {
                       label="Priority"
                       value={selectedConversation.priority}
                       options={priorityOptions}
+                      disabled={!canEditSelected}
                       onChange={(v) =>
                         handlePatch(selectedConversation.id, {
                           priority: v as Conversation['priority'],
@@ -727,6 +832,7 @@ export default function App() {
                           : ''
                       }
                       options={assigneeOptions}
+                      disabled={!canEditSelected}
                       onChange={(v) =>
                         handlePatch(selectedConversation.id, {
                           assigned_agent_id: v ? Number(v) : null,
@@ -736,11 +842,32 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Live RBAC Guard Banner when current operator lacks edit permission */}
+                {activeActor && !canEditSelected && (
+                  <div className="rbac-banner">
+                    <span>
+                      <strong>🔒 RBAC Active ({roleDisplay(activeActor.role)}):</strong>{' '}
+                      {activeActor.role === 'viewer'
+                        ? 'Read-only auditor role cannot edit tickets or send messages.'
+                        : `Owned by ${selectedConversation.assigned_agent?.name ?? 'another engineer'}. You can only leave private internal notes.`}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-xs btn-xs-err"
+                      onClick={() =>
+                        handlePatch(selectedConversation.id, { status: 'resolved' })
+                      }
+                    >
+                      Test 403 API Guard
+                    </button>
+                  </div>
+                )}
+
                 {/* Live Enterprise SLA Strip */}
                 {slaInfo && (
                   <div className={`sla-strip tone-${slaInfo.tone}`}>
                     <div className="sla-strip-left">
-                      <span className="sla-k">SLA TARGET</span>
+                      <span className="sla-k">SLA</span>
                       <strong>{slaInfo.label}</strong>
                       <span className="sla-detail">{slaInfo.detail}</span>
                     </div>
@@ -751,16 +878,18 @@ export default function App() {
                       {selectedConversation.status !== 'resolved' ? (
                         <button
                           type="button"
+                          disabled={!canEditSelected}
                           className="btn-xs btn-xs-ok"
                           onClick={() =>
                             handlePatch(selectedConversation.id, { status: 'resolved' })
                           }
                         >
-                          ✓ Mark Resolved
+                          ✓ Resolve
                         </button>
                       ) : (
                         <button
                           type="button"
+                          disabled={!canEditSelected}
                           className="btn-xs"
                           onClick={() => handlePatch(selectedConversation.id, { status: 'open' })}
                         >
@@ -784,10 +913,8 @@ export default function App() {
                             {getInitials(m.sender_name)}
                           </span>
                           <span className="msg-sender">{m.sender_name}</span>
-                          {isAgent && <span className="role-chip">STAFF ENG</span>}
-                          {isNote && (
-                            <span className="note-chip">🔒 INTERNAL TEAM NOTE (PRIVATE)</span>
-                          )}
+                          {isAgent && <span className="role-chip">STAFF</span>}
+                          {isNote && <span className="note-chip">🔒 INTERNAL NOTE</span>}
                           <span className="msg-time mono">
                             {formatTime(m.created_at)}
                             {isAgent ? (m.status === 'read' ? ' · ✓✓ read' : ' · ✓✓') : ''}
@@ -807,6 +934,7 @@ export default function App() {
                       <button
                         key={q.id}
                         type="button"
+                        disabled={!canPostNote}
                         className="macro-chip"
                         onClick={() => setComposerText(q.body)}
                         title={q.body}
@@ -819,32 +947,41 @@ export default function App() {
                     <div className="seg-tabs">
                       <button
                         type="button"
+                        disabled={!canReplyPublic}
                         className={`seg-btn${composerMode === 'outbound' ? ' is-active' : ''}`}
                         onClick={() => setComposerMode('outbound')}
                       >
-                        💬 Public WhatsApp Reply
+                        💬 Public Reply
                       </button>
                       <button
                         type="button"
+                        disabled={!canPostNote}
                         className={`seg-btn${composerMode === 'internal_note' ? ' is-active-amber' : ''}`}
                         onClick={() => setComposerMode('internal_note')}
                       >
-                        🔒 Private Team Note
+                        🔒 Internal Note
                       </button>
                     </div>
                     <span className="composer-hint mono">
-                      {composerMode === 'outbound'
-                        ? 'Visible to customer via WhatsApp'
-                        : 'Only visible to internal support team'}
+                      {!canPostNote
+                        ? 'Viewer role: read-only mode'
+                        : composerMode === 'outbound'
+                          ? `Sending as ${activeActor?.name ?? 'Agent'}`
+                          : 'Private team note (hidden from customer)'}
                     </span>
                   </div>
-                  <div className={`composer-box${composerMode === 'internal_note' ? ' is-note' : ''}`}>
+                  <div
+                    className={`composer-box${composerMode === 'internal_note' ? ' is-note' : ''}${!canPostNote ? ' is-locked' : ''}`}
+                  >
                     <textarea
                       rows={2}
+                      disabled={!canPostNote || (composerMode === 'outbound' && !canReplyPublic)}
                       placeholder={
-                        composerMode === 'outbound'
-                          ? 'Write a technical response to customer (Enter to send)...'
-                          : 'Share root cause, logs, or handoff notes with your team...'
+                        !canPostNote
+                          ? '🔒 Switch Active Role to Admin or Agent in the top bar to reply...'
+                          : composerMode === 'outbound'
+                            ? 'Reply via WhatsApp (Enter to send)...'
+                            : 'Share private handoff note with the team...'
                       }
                       value={composerText}
                       onChange={(e) => setComposerText(e.target.value)}
@@ -856,15 +993,20 @@ export default function App() {
                       }}
                     />
                     <div className="composer-foot">
-                      <span className="mono" style={{ fontSize: '11px', color: 'var(--muted)' }}>
-                        Socket.IO live broadcast · PostgreSQL persisted
+                      <span className="mono" style={{ fontSize: '10.5px', color: 'var(--muted)' }}>
+                        RBAC verified · Socket.IO + Postgres
                       </span>
                       <button
                         type="submit"
-                        disabled={sending || !composerText.trim()}
+                        disabled={
+                          sending ||
+                          !composerText.trim() ||
+                          !canPostNote ||
+                          (composerMode === 'outbound' && !canReplyPublic)
+                        }
                         className={`btn ${composerMode === 'internal_note' ? 'btn-amber' : 'btn-primary'}`}
                       >
-                        {composerMode === 'outbound' ? 'Send Reply →' : 'Save Team Note'}
+                        {composerMode === 'outbound' ? 'Send →' : 'Save Note'}
                       </button>
                     </div>
                   </div>
@@ -875,8 +1017,11 @@ export default function App() {
             )}
           </section>
 
-          {/* Column 3: Right Inspector (CRM & SLA | WhatsApp Sim | Webhooks) */}
-          <aside className="pane pane-right">
+          {/* Column 3: Right Inspector (persistent on wide desktop, slide-over drawer on <= 1240px laptops) */}
+          {inspectorOpen && (
+            <div className="drawer-backdrop" onClick={() => setInspectorOpen(false)} />
+          )}
+          <aside className={`pane pane-right${inspectorOpen ? ' is-open' : ''}`}>
             <div className="right-tabs">
               <button
                 type="button"
@@ -898,6 +1043,14 @@ export default function App() {
                 onClick={() => setRightTab('webhooks')}
               >
                 Webhooks ({webhookEvents.length})
+              </button>
+              <button
+                type="button"
+                className="right-close-btn"
+                onClick={() => setInspectorOpen(false)}
+                aria-label="Close inspector"
+              >
+                ✕
               </button>
             </div>
 
@@ -938,6 +1091,7 @@ export default function App() {
                       <div className="quick-actions-row">
                         <button
                           type="button"
+                          disabled={!canEditSelected}
                           className="macro-chip"
                           onClick={() =>
                             handlePatch(selectedConversation.id, { priority: 'urgent' })
@@ -957,14 +1111,24 @@ export default function App() {
                   )}
 
                   <div className="insp-card">
-                    <span className="kicker">ONLINE TEAM ROSTER ({agents.length})</span>
+                    <span className="kicker">TEAM RBAC ROSTER ({agents.length})</span>
                     <div className="roster-mini">
                       {agents.map((a) => {
                         const load = conversations.filter(
                           (c) => c.assigned_agent_id === a.id && c.status !== 'resolved',
                         ).length
+                        const isMe = activeActor?.id === a.id
                         return (
-                          <div key={a.id} className="roster-row">
+                          <button
+                            key={a.id}
+                            type="button"
+                            className={`roster-row${isMe ? ' is-me' : ''}`}
+                            onClick={() => {
+                              setActiveActorId(a.id)
+                              notify(`Active operator: ${a.name} (${roleDisplay(a.role)})`)
+                            }}
+                            title="Click to impersonate this role and test RBAC live"
+                          >
                             <span
                               className="mini-avatar"
                               style={{ background: a.avatar_color || '#4f46e5' }}
@@ -973,10 +1137,12 @@ export default function App() {
                             </span>
                             <div className="roster-info">
                               <strong>{a.name}</strong>
-                              <span>{a.role}</span>
+                              <span className="mono">{roleDisplay(a.role)}</span>
                             </div>
-                            <span className="roster-load mono">{load} active</span>
-                          </div>
+                            <span className="roster-load mono">
+                              {a.role === 'viewer' ? 'read-only' : `${load} active`}
+                            </span>
+                          </button>
                         )
                       })}
                     </div>
@@ -1020,9 +1186,16 @@ export default function App() {
                     <button
                       type="button"
                       className="btn btn-danger-outline"
-                      onClick={() => api.resetDemo().catch((err) => notify(err.message))}
+                      title={
+                        canResetDb
+                          ? 'Reset demo database'
+                          : 'Admin role required — click to verify 403 RBAC guard'
+                      }
+                      onClick={() =>
+                        api.resetDemo(actorCtx).catch((err) => notify(err.message, true))
+                      }
                     >
-                      ↺ Reset Demo Database
+                      {canResetDb ? '↺ Reset Demo Database' : '🔒 Reset DB (Admin Only)'}
                     </button>
                   )}
                 </>
@@ -1045,7 +1218,7 @@ export default function App() {
                         className={`seg-btn${simTarget === 'new' ? ' is-active' : ''}`}
                         onClick={() => setSimTarget('new')}
                       >
-                        New Customer Ticket
+                        New Ticket
                       </button>
                     </div>
                     {simTarget === 'new' && (
@@ -1090,7 +1263,7 @@ export default function App() {
                         className="macro-chip"
                         onClick={handleIdempotencyTest}
                       >
-                        🔁 Test Webhook Idempotency (2x wamid)
+                        🔁 Test Webhook Idempotency (2x)
                       </button>
                     </div>
                   </div>
@@ -1166,7 +1339,7 @@ export default function App() {
                         style={{ marginTop: 8 }}
                         onClick={() => setExpandedWh(expandedWh === ev.id ? null : ev.id)}
                       >
-                        {expandedWh === ev.id ? 'Hide JSON Payload' : 'Inspect JSON Payload'}
+                        {expandedWh === ev.id ? 'Hide JSON' : 'Inspect JSON'}
                       </button>
                       {expandedWh === ev.id && (
                         <pre className="wh-json">{JSON.stringify(ev.payload, null, 2)}</pre>
@@ -1193,8 +1366,8 @@ export default function App() {
               <div>
                 <h1>Team Workload &amp; Enterprise Ticket Board</h1>
                 <p>
-                  Live multi-agent triage board synced via PostgreSQL &amp; Socket.IO. Filter by
-                  engineer or move tickets across lifecycle stages.
+                  Live multi-agent triage board synced via PostgreSQL &amp; Socket.IO. Actions obey
+                  the active operator&apos;s RBAC role ({activeActor ? roleDisplay(activeActor.role) : 'ADMIN'}).
                 </p>
               </div>
               <div className="board-filters">
@@ -1203,27 +1376,29 @@ export default function App() {
                   className={`macro-chip${boardAgentFilter === 'all' ? ' is-active' : ''}`}
                   onClick={() => setBoardAgentFilter('all')}
                 >
-                  All Engineers ({conversations.length})
+                  All ({conversations.length})
                 </button>
-                {agents.map((a) => {
-                  const openLoad = conversations.filter(
-                    (c) => c.assigned_agent_id === a.id && c.status !== 'resolved',
-                  ).length
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={`macro-chip${boardAgentFilter === a.id ? ' is-active' : ''}`}
-                      onClick={() => setBoardAgentFilter(a.id)}
-                    >
-                      <span
-                        className="c-dot"
-                        style={{ background: a.online ? '#16a34a' : '#94a3b8' }}
-                      />
-                      {a.name} ({openLoad})
-                    </button>
-                  )
-                })}
+                {agents
+                  .filter((a) => a.role !== 'viewer')
+                  .map((a) => {
+                    const openLoad = conversations.filter(
+                      (c) => c.assigned_agent_id === a.id && c.status !== 'resolved',
+                    ).length
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className={`macro-chip${boardAgentFilter === a.id ? ' is-active' : ''}`}
+                        onClick={() => setBoardAgentFilter(a.id)}
+                      >
+                        <span
+                          className="c-dot"
+                          style={{ background: a.online ? '#16a34a' : '#94a3b8' }}
+                        />
+                        {a.name} ({openLoad})
+                      </button>
+                    )
+                  })}
               </div>
             </div>
 
@@ -1234,8 +1409,9 @@ export default function App() {
                 const urgentCount = assigned.filter(
                   (c) => c.priority === 'urgent' && c.status !== 'resolved',
                 ).length
+                const isMe = activeActor?.id === a.id
                 return (
-                  <div key={a.id} className="agent-card">
+                  <div key={a.id} className={`agent-card${isMe ? ' is-me' : ''}`}>
                     <div className="agent-card-top">
                       <span
                         className="req-avatar"
@@ -1245,11 +1421,25 @@ export default function App() {
                       </span>
                       <div>
                         <strong>{a.name}</strong>
-                        <div className="req-sub">{a.role}</div>
+                        <div className="req-sub mono">
+                          {roleDisplay(a.role)} ·{' '}
+                          {a.role === 'admin'
+                            ? 'Full Access'
+                            : a.role === 'agent'
+                              ? 'Own/Unassigned Only'
+                              : 'Read-Only Auditor'}
+                        </div>
                       </div>
-                      <span className={`live-pill ${a.online ? 'is-ok' : ''}`}>
-                        {a.online ? 'Online' : 'Away'}
-                      </span>
+                      <button
+                        type="button"
+                        className={`btn-xs${isMe ? ' btn-xs-primary' : ''}`}
+                        onClick={() => {
+                          setActiveActorId(a.id)
+                          notify(`Switched to ${a.name} (${roleDisplay(a.role)})`)
+                        }}
+                      >
+                        {isMe ? 'Active' : 'Act as'}
+                      </button>
                     </div>
                     <div className="agent-stats mono">
                       <span>Active: {activeCount}</span>
@@ -1265,7 +1455,7 @@ export default function App() {
               {(
                 [
                   { key: 'open', title: 'Open · Triage Queue', tone: 'indigo' },
-                  { key: 'pending', title: 'Pending · In Progress / Waiting', tone: 'amber' },
+                  { key: 'pending', title: 'Pending · In Progress', tone: 'amber' },
                   { key: 'resolved', title: 'Resolved · SLA Closed', tone: 'emerald' },
                 ] as const
               ).map((col) => {
@@ -1277,57 +1467,63 @@ export default function App() {
                       <span className="mono">{items.length}</span>
                     </div>
                     <div className="kanban-list">
-                      {items.map((c) => (
-                        <div key={c.id} className={`kanban-card prio-${c.priority}`}>
-                          <div className="ticket-card-top">
-                            <span className="tkt-id">{ticketCode(c.id)}</span>
-                            <span className={`prio-chip prio-${c.priority}`}>
-                              {priorityLabel(c.priority)}
-                            </span>
-                          </div>
-                          <h3>{c.subject}</h3>
-                          <div className="ticket-sub">
-                            <span>
-                              {c.contact?.name} · {c.contact?.company}
-                            </span>
-                          </div>
-                          <div className="kanban-actions">
-                            <button
-                              type="button"
-                              className="btn-xs btn-xs-primary"
-                              onClick={() => handleSelectConversation(c.id)}
-                            >
-                              Open Thread →
-                            </button>
-                            {c.status === 'open' && (
+                      {items.map((c) => {
+                        const editable = canEditConversation(c)
+                        return (
+                          <div key={c.id} className={`kanban-card prio-${c.priority}`}>
+                            <div className="ticket-card-top">
+                              <span className="tkt-id">{ticketCode(c.id)}</span>
+                              <span className={`prio-chip prio-${c.priority}`}>
+                                {priorityLabel(c.priority)}
+                              </span>
+                            </div>
+                            <h3>{c.subject}</h3>
+                            <div className="ticket-sub">
+                              <span>
+                                {c.contact?.name} · {c.contact?.company}
+                              </span>
+                            </div>
+                            <div className="kanban-actions">
                               <button
                                 type="button"
-                                className="btn-xs"
-                                onClick={() => handlePatch(c.id, { status: 'pending' })}
+                                className="btn-xs btn-xs-primary"
+                                onClick={() => handleSelectConversation(c.id)}
                               >
-                                Move Pending
+                                Open →
                               </button>
-                            )}
-                            {c.status !== 'resolved' ? (
-                              <button
-                                type="button"
-                                className="btn-xs btn-xs-ok"
-                                onClick={() => handlePatch(c.id, { status: 'resolved' })}
-                              >
-                                ✓ Resolve
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn-xs"
-                                onClick={() => handlePatch(c.id, { status: 'open' })}
-                              >
-                                ↺ Reopen
-                              </button>
-                            )}
+                              {c.status === 'open' && (
+                                <button
+                                  type="button"
+                                  disabled={!editable}
+                                  className="btn-xs"
+                                  onClick={() => handlePatch(c.id, { status: 'pending' })}
+                                >
+                                  Pending
+                                </button>
+                              )}
+                              {c.status !== 'resolved' ? (
+                                <button
+                                  type="button"
+                                  disabled={!editable}
+                                  className="btn-xs btn-xs-ok"
+                                  onClick={() => handlePatch(c.id, { status: 'resolved' })}
+                                >
+                                  ✓ Resolve
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={!editable}
+                                  className="btn-xs"
+                                  onClick={() => handlePatch(c.id, { status: 'open' })}
+                                >
+                                  ↺ Reopen
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        )
+                      })}
                       {items.length === 0 && (
                         <div className="empty-inline">No tickets in this stage.</div>
                       )}
@@ -1346,10 +1542,10 @@ export default function App() {
           <div className="page-container">
             <div className="section-head">
               <div>
-                <h1>Deployment Architecture &amp; Enterprise Team Playbook</h1>
+                <h1>Deployment Architecture, RBAC &amp; Enterprise Playbook</h1>
                 <p>
-                  How this support platform is deployed in production with zero exposed VPS ports,
-                  and how a multi-tier engineering team operates tickets end-to-end.
+                  Production deployment pipeline, server-enforced Role-Based Access Control (403
+                  guards), and multi-tier support team workflow.
                 </p>
               </div>
               <div className="board-filters">
@@ -1359,6 +1555,7 @@ export default function App() {
                   onClick={() => {
                     setActiveView('desk')
                     setRightTab('simulator')
+                    setInspectorOpen(true)
                     sendSimulatedCustomer(
                       'URGENTE: error 502 en checkout de producción tras el despliegue!',
                       undefined,
@@ -1366,16 +1563,50 @@ export default function App() {
                     )
                   }}
                 >
-                  🚨 Run Live Auto-Triage Demo
+                  🚨 Live Auto-Triage Demo
                 </button>
                 <button type="button" className="btn" onClick={handleIdempotencyTest}>
-                  🔁 Run 2x Idempotency Test
+                  🔁 2x Idempotency Test
                 </button>
               </div>
             </div>
 
             <div className="playbook-section">
-              <h2 className="pb-h2">1. Production Deployment Pipeline (Zero-Port VPS + Cloudflare)</h2>
+              <h2 className="pb-h2">1. Server-Enforced Role-Based Access Control (RBAC)</h2>
+              <div className="rbac-grid">
+                <div className="sop-card">
+                  <span className="sop-badge tone-emerald">ADMIN · SUPPORT LEAD</span>
+                  <h3>Elena Morales (Full Control)</h3>
+                  <p>
+                    Edit status, priority, and assignee on any ticket, reply publicly to WhatsApp
+                    customers, post private internal notes, and reset the demo database.
+                  </p>
+                </div>
+                <div className="sop-card">
+                  <span className="sop-badge tone-indigo">AGENT · L2 ENGINEER</span>
+                  <h3>Carlos Vega (Scoped Ownership)</h3>
+                  <p>
+                    Edit and reply publicly only on <strong>assigned or unassigned</strong> tickets.
+                    Backend returns <code>403 Forbidden</code> when trying to mutate another
+                    engineer&apos;s ticket or reassign to others (internal notes remain enabled for
+                    team collaboration).
+                  </p>
+                </div>
+                <div className="sop-card">
+                  <span className="sop-badge tone-amber">VIEWER · QA / AUDITOR</span>
+                  <h3>Sofia Navarro (Read-Only)</h3>
+                  <p>
+                    Inspect queues, SLA targets, Kanban board, and HMAC webhook payloads. Every
+                    write endpoint (<code>PATCH</code>, <code>POST /messages</code>,{' '}
+                    <code>/demo/reset</code>) strictly returns <code>403 Forbidden</code> verified
+                    against PostgreSQL.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="playbook-section">
+              <h2 className="pb-h2">2. Production Deployment Pipeline (Zero-Port VPS + Cloudflare)</h2>
               <div className="arch-grid">
                 <div className="arch-step">
                   <span className="arch-num">01 · EDGE INGRESS</span>
@@ -1387,21 +1618,21 @@ export default function App() {
                   </p>
                 </div>
                 <div className="arch-step">
-                  <span className="arch-num">02 · BUILD &amp; SHIP</span>
+                  <span className="arch-num">02 · CI/CD &amp; COOLIFY</span>
                   <h3>GitHub Actions → GHCR → Coolify</h3>
                   <p>
                     Multi-stage Dockerfile compiles React/TypeScript via Vite and packages Python
-                    3.12 + Flask + Gevent. CI runs pytest &amp; pushes immutable SHA images to GHCR
-                    for zero-downtime Coolify swaps.
+                    3.12 + Flask + Gevent. CI runs pytest (HMAC, RBAC, Socket.IO) and pushes
+                    immutable SHA images to GHCR.
                   </p>
                 </div>
                 <div className="arch-step">
                   <span className="arch-num">03 · WEBHOOK SECURITY</span>
                   <h3>HMAC-SHA256 + Idempotency</h3>
                   <p>
-                    Every Meta WhatsApp Cloud API payload is verified with HMAC-SHA256 and
-                    deduplicated by unique <code>wamid</code> in PostgreSQL so provider retries
-                    never duplicate tickets.
+                    Meta WhatsApp Cloud API payloads are verified via HMAC-SHA256 and deduplicated
+                    by unique <code>wamid</code> in PostgreSQL so provider retries never duplicate
+                    tickets.
                   </p>
                 </div>
                 <div className="arch-step">
@@ -1410,49 +1641,7 @@ export default function App() {
                   <p>
                     Gevent WebSocket workers fan out <code>message:new</code>,{' '}
                     <code>conversation:updated</code>, and <code>webhook:received</code> across
-                    every connected team browser in milliseconds.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="playbook-section">
-              <h2 className="pb-h2">2. How an Enterprise Support Team Operates This Platform</h2>
-              <div className="sop-grid">
-                <div className="sop-card">
-                  <span className="sop-badge tone-rose">STAGE 1 · AUTO-TRIAGE</span>
-                  <h3>Keyword Escalation &amp; SLA Assignment</h3>
-                  <p>
-                    Inbound customer messages containing incident terms (<code>502</code>,{' '}
-                    <code>urgente</code>, <code>caído</code>) automatically escalate to{' '}
-                    <strong>P1 Urgent</strong> with a 15-minute SLA countdown and crimson queue
-                    highlighting.
-                  </p>
-                </div>
-                <div className="sop-card">
-                  <span className="sop-badge tone-indigo">STAGE 2 · TEAM ROUTING</span>
-                  <h3>L1 / L2 / Staff Engineering Assignment</h3>
-                  <p>
-                    Leads balance load using the <strong>Team &amp; Ops Board</strong>, assigning
-                    tickets by domain and online presence without colliding on the same thread.
-                  </p>
-                </div>
-                <div className="sop-card">
-                  <span className="sop-badge tone-amber">STAGE 3 · PRIVATE COLLABORATION</span>
-                  <h3>Amber Internal Team Notes</h3>
-                  <p>
-                    Engineers switch the composer to <strong>🔒 Private Team Note</strong> to share
-                    stack traces, database locks, or refund approvals. Internal notes are visually
-                    isolated in amber and never sent to WhatsApp.
-                  </p>
-                </div>
-                <div className="sop-card">
-                  <span className="sop-badge tone-emerald">STAGE 4 · RESOLUTION &amp; AUDIT</span>
-                  <h3>Macros, First-Response SLA &amp; Webhook Trail</h3>
-                  <p>
-                    Agents send standardized replies via one-click macros, track real{' '}
-                    <code>first_response_sec</code> metrics, mark tickets resolved, and retain a
-                    full JSON webhook audit log for compliance.
+                    every connected engineer tab in milliseconds.
                   </p>
                 </div>
               </div>
@@ -1461,7 +1650,7 @@ export default function App() {
         </main>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className={`toast${toast.isErr ? ' is-err' : ''}`}>{toast.text}</div>}
     </div>
   )
 }

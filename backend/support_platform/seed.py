@@ -40,7 +40,7 @@ def seed_demo_data(force: bool = False) -> dict[str, int]:
     agents = [
         Agent(name="Elena Morales", email="elena@demo.edmarod.com", role="admin", avatar_color="#22c55e", online=True),
         Agent(name="Carlos Vega", email="carlos@demo.edmarod.com", role="agent", avatar_color="#38bdf8", online=True),
-        Agent(name="Sofia Navarro", email="sofia@demo.edmarod.com", role="agent", avatar_color="#a78bfa", online=False),
+        Agent(name="Sofia Navarro", email="sofia@demo.edmarod.com", role="viewer", avatar_color="#a78bfa", online=True),
     ]
     db.session.add_all(agents)
     db.session.flush()

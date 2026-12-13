@@ -50,6 +50,78 @@ def _check_rate_limit() -> tuple[dict[str, str], int] | None:
     return None
 
 
+def _resolve_actor() -> tuple[str, int | None, str | None]:
+    """Resolve authenticated actor role/id from headers (verified against DB when X-Actor-Id is sent)."""
+    actor_id_raw = (request.headers.get("X-Actor-Id") or "").strip()
+    actor_role_hdr = (request.headers.get("X-Actor-Role") or "").strip().lower()
+
+    if actor_id_raw:
+        try:
+            agent = db.session.get(Agent, int(actor_id_raw))
+            if agent:
+                return (agent.role or "viewer").lower(), agent.id, agent.name
+        except ValueError:
+            pass
+
+    if actor_role_hdr in {"admin", "agent", "viewer"}:
+        return actor_role_hdr, None, None
+
+    return "admin", None, None
+
+
+def _authorize_ticket_action(
+    conv: Conversation,
+    action: str,
+    patch_data: dict[str, Any] | None = None,
+) -> tuple[dict[str, str], int] | None:
+    """Enforce enterprise RBAC on ticket mutations and replies."""
+    role, actor_id, _ = _resolve_actor()
+
+    if role == "admin":
+        return None
+
+    if role == "viewer":
+        return (
+            {
+                "error": "403 Forbidden: Role 'viewer' is read-only and cannot edit tickets or post messages.",
+                "code": "RBAC_READ_ONLY",
+            },
+            403,
+        )
+
+    # role == "agent"
+    if action == "internal_note":
+        return None
+
+    owned_by_other = (
+        conv.assigned_agent_id is not None
+        and actor_id is not None
+        and conv.assigned_agent_id != actor_id
+    )
+    if owned_by_other:
+        owner_name = conv.assigned_agent.name if conv.assigned_agent else "another engineer"
+        return (
+            {
+                "error": f"403 Forbidden: Ticket is assigned to {owner_name}. Agents can only edit own/unassigned tickets (or post internal notes).",
+                "code": "RBAC_NOT_ASSIGNEE",
+            },
+            403,
+        )
+
+    if action == "patch" and patch_data and "assigned_agent_id" in patch_data:
+        target_id = patch_data["assigned_agent_id"]
+        if target_id not in (None, "") and actor_id is not None and int(target_id) != actor_id:
+            return (
+                {
+                    "error": "403 Forbidden: Only 'admin' can reassign tickets to another engineer. Agents may only claim or unassign.",
+                    "code": "RBAC_REASSIGN_ADMIN_ONLY",
+                },
+                403,
+            )
+
+    return None
+
+
 def compute_metrics() -> dict[str, Any]:
     total_convs = db.session.query(func.count(Conversation.id)).scalar() or 0
     open_convs = db.session.query(func.count(Conversation.id)).filter(Conversation.status == "open").scalar() or 0
@@ -102,6 +174,13 @@ def health():
 
 @api_bp.get("/api/v1/bootstrap")
 def bootstrap():
+    # Ensure existing seeded demo DB reflects all 3 RBAC roles (admin, agent, viewer)
+    sofia = db.session.query(Agent).filter(Agent.email == "sofia@demo.edmarod.com").first()
+    if sofia and sofia.role != "viewer":
+        sofia.role = "viewer"
+        sofia.online = True
+        db.session.commit()
+
     convs = db.session.query(Conversation).order_by(Conversation.last_message_at.desc()).all()
     agents = db.session.query(Agent).order_by(Agent.id.asc()).all()
     quick_replies = db.session.query(QuickReply).order_by(QuickReply.id.asc()).all()
@@ -171,6 +250,9 @@ def update_conversation(conv_id: int):
         return jsonify({"error": "Conversation not found"}), 404
 
     data = request.get_json(silent=True) or {}
+    denied = _authorize_ticket_action(conv, "patch", data)
+    if denied:
+        return jsonify(denied[0]), denied[1]
     if "status" in data and data["status"] in {"open", "pending", "resolved"}:
         conv.status = data["status"]
     if "priority" in data and data["priority"] in {"urgent", "high", "normal", "low"}:
@@ -216,9 +298,14 @@ def send_agent_message(conv_id: int):
     if direction not in {"outbound", "internal_note"}:
         return jsonify({"error": "direction must be 'outbound' or 'internal_note'"}), 400
 
+    denied = _authorize_ticket_action(conv, direction)
+    if denied:
+        return jsonify(denied[0]), denied[1]
+
+    _, _, actor_name = _resolve_actor()
     sender_name = str(data.get("sender_name", "")).strip()
     if not sender_name:
-        sender_name = conv.assigned_agent.name if conv.assigned_agent else "Support Agent"
+        sender_name = actor_name or (conv.assigned_agent.name if conv.assigned_agent else "Support Agent")
 
     now = utcnow()
     msg_status = "delivered" if (direction == "outbound" and current_app.config.get("DEMO_SIMULATION_MODE")) else "sent"
@@ -337,6 +424,9 @@ def list_webhook_events():
 def reset_demo():
     if not current_app.config.get("DEMO_SIMULATION_MODE"):
         return jsonify({"error": "Demo reset is disabled in live mode"}), 403
+    role, _, _ = _resolve_actor()
+    if role != "admin":
+        return jsonify({"error": "403 Forbidden: Only 'admin' role can reset the demo database.", "code": "RBAC_ADMIN_ONLY"}), 403
     summary = seed_demo_data(force=True)
     socketio.emit("demo:reset", summary, room="inbox")
     return jsonify({"status": "ok", "seeded": summary})

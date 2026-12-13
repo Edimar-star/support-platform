@@ -163,3 +163,34 @@ def test_simulator_and_demo_reset(client):
     reset = client.post("/api/v1/demo/reset")
     assert reset.status_code == 200
     assert reset.get_json()["seeded"]["conversations"] == 5
+
+
+def test_rbac_blocks_unauthorized_roles_from_editing_tickets(client):
+    boot = client.get("/api/v1/bootstrap").get_json()
+    agents_by_role = {a["role"]: a for a in boot["agents"]}
+    admin = agents_by_role["admin"]
+    agent = agents_by_role["agent"]
+    viewer = agents_by_role["viewer"]
+
+    admin_conv = next(c for c in boot["conversations"] if c["assigned_agent_id"] == admin["id"])
+    agent_conv = next(c for c in boot["conversations"] if c["assigned_agent_id"] == agent["id"])
+
+    # Viewer cannot edit ticket status or post messages or reset DB
+    v_hdrs = {"X-Actor-Id": str(viewer["id"]), "X-Actor-Role": "admin"}  # even spoofed header is overridden by DB!
+    assert client.patch(f"/api/v1/conversations/{admin_conv['id']}", json={"status": "resolved"}, headers=v_hdrs).status_code == 403
+    assert client.post(f"/api/v1/conversations/{admin_conv['id']}/messages", json={"body": "hi", "direction": "outbound"}, headers=v_hdrs).status_code == 403
+    assert client.post("/api/v1/demo/reset", headers=v_hdrs).status_code == 403
+
+    # Agent cannot edit or reply publicly on Admin's ticket, but CAN post an internal team note
+    a_hdrs = {"X-Actor-Id": str(agent["id"]), "X-Actor-Role": "agent"}
+    assert client.patch(f"/api/v1/conversations/{admin_conv['id']}", json={"priority": "low"}, headers=a_hdrs).status_code == 403
+    assert client.post(f"/api/v1/conversations/{admin_conv['id']}/messages", json={"body": "hi", "direction": "outbound"}, headers=a_hdrs).status_code == 403
+    assert client.post(f"/api/v1/conversations/{admin_conv['id']}/messages", json={"body": "internal handoff", "direction": "internal_note"}, headers=a_hdrs).status_code == 201
+
+    # Agent CAN edit their own ticket, but cannot reassign it to another engineer
+    assert client.patch(f"/api/v1/conversations/{agent_conv['id']}", json={"status": "pending"}, headers=a_hdrs).status_code == 200
+    assert client.patch(f"/api/v1/conversations/{agent_conv['id']}", json={"assigned_agent_id": admin["id"]}, headers=a_hdrs).status_code == 403
+
+    # Admin CAN edit and reassign any ticket
+    adm_hdrs = {"X-Actor-Id": str(admin["id"]), "X-Actor-Role": "admin"}
+    assert client.patch(f"/api/v1/conversations/{agent_conv['id']}", json={"assigned_agent_id": admin["id"]}, headers=adm_hdrs).status_code == 200
