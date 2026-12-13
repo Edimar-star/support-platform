@@ -1,5 +1,18 @@
 import type { BootstrapPayload, Conversation, Message, Metrics } from './types'
 
+export interface ActorContext {
+  id: number
+  role: string
+}
+
+function actorHeaders(actor?: ActorContext | null): Record<string, string> {
+  if (!actor) return {}
+  return {
+    'X-Actor-Id': String(actor.id),
+    'X-Actor-Role': actor.role,
+  }
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
   const data = await res.json()
@@ -22,19 +35,21 @@ export const api = {
       assigned_agent_id: number | null
       tags: string[]
     }>,
+    actor?: ActorContext | null,
   ) =>
     req<Conversation>(`/api/v1/conversations/${id}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...actorHeaders(actor) },
       body: JSON.stringify(patch),
     }),
   sendMessage: (
     id: number,
     payload: { body: string; direction: 'outbound' | 'internal_note'; sender_name?: string },
+    actor?: ActorContext | null,
   ) =>
     req<{ message: Message; conversation: Conversation }>(`/api/v1/conversations/${id}/messages`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...actorHeaders(actor) },
       body: JSON.stringify(payload),
     }),
   simulateInbound: (payload: {
@@ -51,5 +66,9 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
-  resetDemo: () => req<{ status: string }>('/api/v1/demo/reset', { method: 'POST' }),
+  resetDemo: (actor?: ActorContext | null) =>
+    req<{ status: string }>('/api/v1/demo/reset', {
+      method: 'POST',
+      headers: actorHeaders(actor),
+    }),
 }
